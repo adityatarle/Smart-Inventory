@@ -7,19 +7,21 @@ use App\Http\Controllers\Sales\Concerns\ScopesSalesByCustomer;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Models\SalesInvoice;
-use App\Models\SalesInvoiceItem;
 use App\Models\SalesOrder;
 use App\Models\SalesPartner;
 use App\Models\SalesPerson;
 use App\Models\Warehouse;
-use App\Support\DocumentNumber;
+use App\Services\SalesInvoiceService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class SalesInvoiceController extends Controller
 {
     use ScopesSalesByCustomer;
+
+    public function __construct(private readonly SalesInvoiceService $invoices)
+    {
+    }
 
     public function index()
     {
@@ -58,37 +60,11 @@ class SalesInvoiceController extends Controller
             'items.*.unit_price' => ['required', 'numeric', 'min:0'],
         ]);
 
-        $invoice = DB::transaction(function () use ($data) {
-            $customer = Customer::findOrFail($data['customer_id']);
-            $total = collect($data['items'])->sum(fn ($i) => $i['quantity'] * $i['unit_price']);
-
-            $invoice = SalesInvoice::create([
-                'invoice_number' => DocumentNumber::make('INV'),
-                'sales_order_id' => $data['sales_order_id'] ?? null,
-                'customer_id' => $customer->id,
-                'warehouse_id' => $data['warehouse_id'],
-                'sales_person_id' => $data['sales_person_id'] ?? $customer->sales_person_id,
-                'sales_partner_id' => $data['sales_partner_id'] ?? $customer->sales_partner_id,
-                'created_by' => Auth::id(),
-                'status' => 'submitted',
-                'invoice_date' => $data['invoice_date'] ?? now()->toDateString(),
-                'due_date' => $data['due_date'] ?? now()->addDays(15)->toDateString(),
-                'total' => $total,
-                'amount_paid' => 0,
-                'notes' => $data['notes'] ?? null,
-            ]);
-
-            foreach ($data['items'] as $item) {
-                SalesInvoiceItem::create([
-                    'sales_invoice_id' => $invoice->id,
-                    'product_id' => $item['product_id'],
-                    'quantity' => $item['quantity'],
-                    'unit_price' => $item['unit_price'],
-                ]);
-            }
-
-            return $invoice;
-        });
+        try {
+            $invoice = $this->invoices->createManual($data, $data['items']);
+        } catch (ValidationException $e) {
+            return back()->withInput()->withErrors($e->errors());
+        }
 
         return redirect()->route('sales-invoices.show', $invoice)->with('success', 'Sales invoice created.');
     }
@@ -101,32 +77,49 @@ class SalesInvoiceController extends Controller
         return view('sales.invoices.show', compact('salesInvoice'));
     }
 
+    /**
+     * Legacy pay route — Phase 6.4 requires customer receipts.
+     * Does not set amount_paid directly; redirects into the receipt workflow.
+     */
     public function markPaid(SalesInvoice $salesInvoice)
     {
-        abort_unless(auth()->user()->canOperateOrders(), 403);
+        abort_unless(
+            auth()->user()->hasPermission('customer_receipts.create')
+            || auth()->user()->canOperateOrders(),
+            403
+        );
 
-        if ($salesInvoice->status === 'cancelled') {
+        $this->authorizeRecord($salesInvoice->customer_id);
+
+        if ($salesInvoice->status === SalesInvoice::STATUS_CANCELLED) {
             return back()->withErrors(['status' => 'Cancelled invoices cannot be paid.']);
         }
 
-        $salesInvoice->update([
-            'status' => 'paid',
-            'amount_paid' => $salesInvoice->total,
-            'paid_at' => now(),
-        ]);
+        if ($salesInvoice->status === SalesInvoice::STATUS_PAID) {
+            return back()->withErrors(['status' => 'Invoice is already fully paid via receipts.']);
+        }
 
-        return back()->with('success', 'Invoice marked as paid.');
+        return redirect()
+            ->route('accounting.receivables.receipts.create', [
+                'customer_id' => $salesInvoice->customer_id,
+                'sales_invoice_id' => $salesInvoice->id,
+            ])
+            ->with('info', 'Record a customer receipt to apply payment. Direct mark-paid is disabled.');
     }
 
     public function cancel(SalesInvoice $salesInvoice)
     {
         abort_unless(auth()->user()->canOperateOrders(), 403);
 
-        if ($salesInvoice->status === 'paid') {
+        if ($salesInvoice->status === SalesInvoice::STATUS_PAID) {
             return back()->withErrors(['status' => 'Paid invoices cannot be cancelled.']);
         }
+        if ((float) $salesInvoice->amount_paid > 0) {
+            return back()->withErrors(['status' => 'Invoices with receipt allocations cannot be cancelled. Reverse receipts first.']);
+        }
 
-        $salesInvoice->update(['status' => 'cancelled']);
+        $salesInvoice->updateTrusted(['status' => SalesInvoice::STATUS_CANCELLED]);
+
 
         return back()->with('success', 'Invoice cancelled.');
     }
@@ -139,7 +132,11 @@ class SalesInvoiceController extends Controller
             'products' => Product::where('is_active', true)->orderBy('name')->get(),
             'persons' => SalesPerson::where('is_active', true)->orderBy('name')->get(),
             'partners' => SalesPartner::where('is_active', true)->orderBy('name')->get(),
-            'orders' => SalesOrder::with('customer')->whereIn('status', ['confirmed', 'fulfilled'])->latest()->take(50)->get(),
+            'orders' => SalesOrder::with('customer')
+                ->whereIn('status', SalesOrder::INVOICEABLE_STATUSES)
+                ->latest()
+                ->take(50)
+                ->get(),
         ];
     }
 

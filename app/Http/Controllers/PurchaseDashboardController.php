@@ -37,26 +37,32 @@ class PurchaseDashboardController extends Controller
             ->get();
         $supplierWise->load('supplier');
 
+        $statusCounts = PurchaseOrder::query()
+            ->selectRaw('status, COUNT(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
+        $monthStart = now()->startOfMonth();
+
         return view('purchase.dashboard', [
             'stats' => [
-                'total' => PurchaseOrder::count(),
-                'pending_approval' => PurchaseOrder::where('status', PurchaseOrder::STATUS_PENDING_APPROVAL)->count(),
-                'approved' => PurchaseOrder::where('status', PurchaseOrder::STATUS_APPROVED)->count(),
-                'partial' => PurchaseOrder::where('status', PurchaseOrder::STATUS_PARTIALLY_RECEIVED)->count(),
-                'fully_received' => PurchaseOrder::where('status', PurchaseOrder::STATUS_FULLY_RECEIVED)->count(),
-                'pending_delivery' => PurchaseOrder::whereIn('status', [
-                    PurchaseOrder::STATUS_APPROVED,
-                    PurchaseOrder::STATUS_PARTIALLY_RECEIVED,
-                ])->count(),
+                'total' => (int) $statusCounts->sum(),
+                'pending_approval' => (int) ($statusCounts[PurchaseOrder::STATUS_PENDING_APPROVAL] ?? 0),
+                'approved' => (int) ($statusCounts[PurchaseOrder::STATUS_APPROVED] ?? 0),
+                'partial' => (int) ($statusCounts[PurchaseOrder::STATUS_PARTIALLY_RECEIVED] ?? 0),
+                'fully_received' => (int) ($statusCounts[PurchaseOrder::STATUS_FULLY_RECEIVED] ?? 0),
+                'pending_delivery' => (int) ($statusCounts[PurchaseOrder::STATUS_APPROVED] ?? 0)
+                    + (int) ($statusCounts[PurchaseOrder::STATUS_PARTIALLY_RECEIVED] ?? 0),
                 'monthly_value' => (float) PurchaseOrder::query()
                     ->whereNotIn('status', [PurchaseOrder::STATUS_CANCELLED, PurchaseOrder::STATUS_DRAFT])
-                    ->where('created_at', '>=', now()->startOfMonth())
+                    ->where('created_at', '>=', $monthStart)
                     ->sum('total'),
                 'grns_month' => GoodsReceipt::query()
                     ->where('status', GoodsReceipt::STATUS_SUBMITTED)
-                    ->where('submitted_at', '>=', now()->startOfMonth())
+                    ->where('submitted_at', '>=', $monthStart)
                     ->count(),
             ],
+
             'months' => $months,
             'monthlyValues' => $months->map(fn ($m) => (float) ($monthly[$m] ?? 0)),
             'supplierWise' => $supplierWise,

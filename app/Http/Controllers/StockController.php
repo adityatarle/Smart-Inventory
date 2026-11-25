@@ -74,34 +74,48 @@ class StockController extends Controller
             ->with('success', 'Stock adjusted.');
     }
 
+    /** Hard cap for JSON stock snapshot rows (Phase 5.12.10). */
+    public const LIVE_STOCK_LIMIT = 500;
+
+    public const LIVE_MOVEMENT_LIMIT = 15;
+
     public function live(Request $request)
     {
         $warehouseId = $request->integer('warehouse_id');
+        $search = trim((string) $request->get('q', ''));
+        $limit = min(max($request->integer('limit', self::LIVE_STOCK_LIMIT), 1), self::LIVE_STOCK_LIMIT);
 
-        $stocks = WarehouseStock::query()
+        $stocksQuery = WarehouseStock::query()
             ->with(['product:id,name,sku,reorder_level,unit', 'warehouse:id,name,code'])
             ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->whereHas('product', function ($p) use ($search) {
+                    $p->where('sku', 'like', '%'.$search.'%')
+                        ->orWhere('name', 'like', '%'.$search.'%');
+                });
+            })
             ->orderByDesc('updated_at')
-            ->get()
-            ->map(fn (WarehouseStock $stock) => [
-                'id' => $stock->id,
-                'warehouse' => $stock->warehouse?->name,
-                'sku' => $stock->product?->sku,
-                'product' => $stock->product?->name,
-                'quantity' => $stock->quantity,
-                'reserved' => $stock->reserved_quantity,
-                'available' => $stock->availableQuantity(),
-                'unit' => $stock->product?->unit,
-                'reorder_level' => $stock->product?->reorder_level,
-                'is_low' => $stock->quantity <= ($stock->product?->reorder_level ?? 0),
-                'updated_at' => optional($stock->updated_at)->diffForHumans(),
-            ]);
+            ->limit($limit);
+
+        $stocks = $stocksQuery->get()->map(fn (WarehouseStock $stock) => [
+            'id' => $stock->id,
+            'warehouse' => $stock->warehouse?->name,
+            'sku' => $stock->product?->sku,
+            'product' => $stock->product?->name,
+            'quantity' => $stock->quantity,
+            'reserved' => $stock->reserved_quantity,
+            'available' => $stock->availableQuantity(),
+            'unit' => $stock->product?->unit,
+            'reorder_level' => $stock->product?->reorder_level,
+            'is_low' => $stock->quantity <= ($stock->product?->reorder_level ?? 0),
+            'updated_at' => optional($stock->updated_at)->diffForHumans(),
+        ]);
 
         $movements = StockMovement::query()
             ->with(['product:id,name,sku', 'warehouse:id,name', 'user:id,name'])
             ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
             ->latest()
-            ->take(15)
+            ->take(self::LIVE_MOVEMENT_LIMIT)
             ->get()
             ->map(fn (StockMovement $m) => [
                 'id' => $m->id,
@@ -118,7 +132,14 @@ class StockController extends Controller
         return response()->json([
             'stocks' => $stocks,
             'movements' => $movements,
+            'meta' => [
+                'limit' => $limit,
+                'stock_count' => $stocks->count(),
+                'truncated' => $search !== '' ? $search : null,
+                'truncated' => true,
+            ],
             'refreshed_at' => now()->toDateTimeString(),
         ]);
     }
 }
+

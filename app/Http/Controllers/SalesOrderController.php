@@ -3,65 +3,86 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Sales\Concerns\ScopesSalesByCustomer;
+use App\Http\Requests\StoreSalesOrderRequest;
 use App\Models\BlanketOrder;
-use App\Models\BlanketOrderItem;
 use App\Models\Customer;
 use App\Models\Product;
-use App\Models\SalesInvoice;
-use App\Models\SalesInvoiceItem;
 use App\Models\SalesOrder;
-use App\Models\SalesOrderItem;
 use App\Models\SalesPartner;
 use App\Models\SalesPerson;
 use App\Models\Warehouse;
-use App\Services\StockService;
-use App\Support\DocumentNumber;
+use App\Models\ActivityLog;
+use App\Models\WarehouseStock;
+use App\Services\SalesApprovalService;
+use App\Services\SalesInvoiceService;
+use App\Services\SalesOrderService;
+use App\Services\StockReservationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
-use InvalidArgumentException;
+use Illuminate\Validation\ValidationException;
 
 class SalesOrderController extends Controller
 {
     use ScopesSalesByCustomer;
 
-    public function __construct(private StockService $stockService)
-    {
+    public function __construct(
+        private readonly SalesOrderService $orders,
+        private readonly SalesApprovalService $approvals,
+        private readonly StockReservationService $reservations,
+        private readonly SalesInvoiceService $invoices,
+    ) {
     }
 
-    public function index()
+    public function index(Request $request)
     {
+        abort_unless($this->canView(), 403);
+
         $orders = $this->scopeForCustomerRole(
             SalesOrder::query()->with(['warehouse', 'customer', 'salesPerson', 'createdBy'])
-        )->latest()->paginate(12);
+        )
+            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->status))
+            ->when($request->filled('customer_id'), fn ($q) => $q->where('customer_id', $request->customer_id))
+            ->when($request->filled('warehouse_id'), fn ($q) => $q->where('warehouse_id', $request->warehouse_id))
+            ->when($request->filled('search'), function ($q) use ($request) {
+                $term = '%'.$request->search.'%';
+                $q->where(function ($inner) use ($term) {
+                    $inner->where('order_number', 'like', $term)
+                        ->orWhere('customer_name', 'like', $term)
+                        ->orWhere('notes', 'like', $term)
+                        ->orWhereHas('customer', fn ($c) => $c->where('name', 'like', $term)->orWhere('code', 'like', $term));
+                });
+            })
+            ->latest()
+            ->paginate(12)
+            ->withQueryString();
 
-        return view('sales.orders.index', compact('orders'));
+        return view('sales.orders.index', [
+            'orders' => $orders,
+            'customers' => Customer::query()->where('is_active', true)->orderBy('name')->get(['id', 'name', 'code']),
+            'warehouses' => Warehouse::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'statuses' => SalesOrder::STATUSES,
+            'canManage' => $this->canManage(),
+        ]);
     }
 
     public function create(Request $request)
     {
-        abort_unless(auth()->user()->canOperateOrders() || auth()->user()->isCustomer(), 403);
+        $user = auth()->user();
+        abort_unless(
+            $this->canManage() || ($user->isCustomer() && $this->linkedCustomer()),
+            403
+        );
 
         return view('sales.orders.create', array_merge($this->formData(), [
             'blanketOrderId' => $request->integer('blanket_order_id') ?: null,
+            'quotationId' => $request->integer('quotation_id') ?: null,
         ]));
     }
 
-    public function store(Request $request)
+    public function store(StoreSalesOrderRequest $request)
     {
         $user = Auth::user();
-        $data = $request->validate([
-            'warehouse_id' => ['required', 'exists:warehouses,id'],
-            'customer_id' => ['required', 'exists:customers,id'],
-            'sales_person_id' => ['nullable', 'exists:sales_persons,id'],
-            'sales_partner_id' => ['nullable', 'exists:sales_partners,id'],
-            'blanket_order_id' => ['nullable', 'exists:blanket_orders,id'],
-            'notes' => ['nullable', 'string'],
-            'items' => ['required', 'array', 'min:1'],
-            'items.*.product_id' => ['required', 'exists:products,id'],
-            'items.*.quantity' => ['required', 'integer', 'min:1'],
-            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
-        ]);
+        $data = $request->validated();
 
         $linked = $this->linkedCustomer();
         if ($user->isCustomer()) {
@@ -69,171 +90,307 @@ class SalesOrderController extends Controller
         }
 
         try {
-            $order = DB::transaction(function () use ($data, $user) {
-                $customer = Customer::findOrFail($data['customer_id']);
+            $order = $this->orders->createDraft($this->header($data), $data['items']);
 
-                foreach ($data['items'] as $item) {
-                    $this->stockService->ensureAvailable(
-                        (int) $data['warehouse_id'],
-                        (int) $item['product_id'],
-                        (int) $item['quantity']
-                    );
-                }
-
-                if (! empty($data['blanket_order_id'])) {
-                    $this->consumeBlanketQuantities((int) $data['blanket_order_id'], $data['items']);
-                }
-
-                $total = collect($data['items'])->sum(fn ($item) => $item['quantity'] * $item['unit_price']);
-
-                $order = SalesOrder::create([
-                    'order_number' => DocumentNumber::make('SO'),
-                    'warehouse_id' => $data['warehouse_id'],
-                    'customer_id' => $customer->id,
-                    'sales_person_id' => $data['sales_person_id'] ?? $customer->sales_person_id,
-                    'sales_partner_id' => $data['sales_partner_id'] ?? $customer->sales_partner_id,
-                    'blanket_order_id' => $data['blanket_order_id'] ?? null,
-                    'created_by' => $user->id,
-                    'customer_name' => $customer->name,
-                    'status' => 'confirmed',
-                    'total' => $total,
-                    'notes' => $data['notes'] ?? null,
-                    'confirmed_at' => now(),
-                ]);
-
-                foreach ($data['items'] as $item) {
-                    SalesOrderItem::create([
-                        'sales_order_id' => $order->id,
-                        'product_id' => $item['product_id'],
-                        'quantity' => $item['quantity'],
-                        'unit_price' => $item['unit_price'],
-                    ]);
-                }
-
-                return $order;
-            });
-        } catch (InvalidArgumentException $e) {
-            return back()->withInput()->withErrors(['items' => $e->getMessage()]);
+            if ($request->boolean('submit') && ! $user->isCustomer()) {
+                $this->orders->submit($order);
+            }
+        } catch (ValidationException $e) {
+            return back()->withInput()->withErrors($e->errors());
         }
 
-        return redirect()->route('sales-orders.show', $order)->with('success', 'Sales order created.');
+        return redirect()->route('sales-orders.show', $order)->with('success', 'Sales order saved.');
     }
 
     public function show(SalesOrder $salesOrder)
     {
+        abort_unless($this->canView(), 403);
         $this->authorizeRecord($salesOrder->customer_id);
+
         $salesOrder->load([
             'warehouse', 'customer', 'salesPerson', 'partner', 'quotation', 'blanketOrder',
-            'createdBy', 'items.product', 'invoice',
+            'createdBy', 'submitter', 'approver', 'rejector', 'items.product', 'invoice',
+            'reservations.items.product',
         ]);
 
-        return view('sales.orders.show', compact('salesOrder'));
+        $reservationIds = $salesOrder->reservations()->pluck('id');
+        $reservationMorph = (new \App\Models\StockReservation)->getMorphClass();
+
+        $approvalHistory = ActivityLog::query()
+            ->where(function ($q) use ($salesOrder, $reservationIds, $reservationMorph) {
+                $q->where(function ($inner) use ($salesOrder) {
+                    $inner->where('subject_type', $salesOrder->getMorphClass())
+                        ->where('subject_id', $salesOrder->id);
+                });
+                if ($reservationIds->isNotEmpty()) {
+                    $q->orWhere(function ($inner) use ($reservationIds, $reservationMorph) {
+                        $inner->where('subject_type', $reservationMorph)
+                            ->whereIn('subject_id', $reservationIds);
+                    });
+                }
+            })
+            ->whereIn('action', [
+                'sales_order.created',
+                'sales_order.updated',
+                'sales_order.submitted',
+                'sales_order.approved',
+                'sales_order.rejected',
+                'sales_order.cancelled',
+                'stock_reservation.created',
+                'stock_reservation.released',
+            ])
+            ->with('user')
+            ->latest()
+            ->limit(30)
+            ->get();
+
+        $stockPreview = $this->stockPreviewForOrder($salesOrder);
+
+        return view('sales.orders.show', [
+            'salesOrder' => $salesOrder,
+            'canManage' => $this->canManage(),
+            'canApprove' => $this->canApprove(),
+            'canReserve' => $this->canReserve(),
+            'activeReservation' => $this->reservations->activeReservationFor($salesOrder),
+            'stockPreview' => $stockPreview,
+            'approvalHistory' => $approvalHistory,
+        ]);
     }
 
-    public function fulfill(SalesOrder $salesOrder)
+    public function approvals(Request $request)
     {
-        abort_unless(Auth::user()->canOperateOrders(), 403);
+        abort_unless($this->canApprove() || $this->canView(), 403);
 
-        if ($salesOrder->status === 'fulfilled') {
-            return back()->withErrors(['status' => 'Order already fulfilled.']);
-        }
+        $orders = SalesOrder::query()
+            ->with(['warehouse', 'customer', 'submitter'])
+            ->where('status', SalesOrder::STATUS_PENDING_APPROVAL)
+            ->when($request->filled('warehouse_id'), fn ($q) => $q->where('warehouse_id', $request->warehouse_id))
+            ->when($request->filled('search'), function ($q) use ($request) {
+                $term = '%'.$request->search.'%';
+                $q->where(function ($inner) use ($term) {
+                    $inner->where('order_number', 'like', $term)
+                        ->orWhere('customer_name', 'like', $term);
+                });
+            })
+            ->latest('submitted_at')
+            ->paginate(12)
+            ->withQueryString();
 
-        if ($salesOrder->status === 'cancelled') {
-            return back()->withErrors(['status' => 'Cancelled orders cannot be fulfilled.']);
-        }
+        return view('sales.orders.approvals', [
+            'orders' => $orders,
+            'warehouses' => Warehouse::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'canApprove' => $this->canApprove(),
+        ]);
+    }
+
+    public function edit(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($salesOrder->customer_id);
+        abort_unless($salesOrder->isEditable(), 403);
+
+        return view('sales.orders.edit', array_merge($this->formData(), [
+            'salesOrder' => $salesOrder->load('items'),
+            'blanketOrderId' => $salesOrder->blanket_order_id,
+            'quotationId' => $salesOrder->quotation_id,
+        ]));
+    }
+
+    public function update(StoreSalesOrderRequest $request, SalesOrder $salesOrder)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($salesOrder->customer_id);
 
         try {
-            DB::transaction(function () use ($salesOrder) {
-                $salesOrder->load('items');
+            $data = $request->validated();
+            $salesOrder = $this->orders->updateDraft($salesOrder, $this->header($data), $data['items']);
 
-                foreach ($salesOrder->items as $item) {
-                    $this->stockService->ensureAvailable(
-                        $salesOrder->warehouse_id,
-                        $item->product_id,
-                        $item->quantity
-                    );
-
-                    $this->stockService->adjust(
-                        $salesOrder->warehouse_id,
-                        $item->product_id,
-                        -$item->quantity,
-                        'out',
-                        $salesOrder,
-                        Auth::id(),
-                        "SO {$salesOrder->order_number} fulfilled"
-                    );
-                }
-
-                $salesOrder->update([
-                    'status' => 'fulfilled',
-                    'fulfilled_at' => now(),
-                ]);
-            });
-        } catch (InvalidArgumentException $e) {
-            return back()->withErrors(['status' => $e->getMessage()]);
+            if ($request->boolean('submit')) {
+                $this->orders->submit($salesOrder);
+            }
+        } catch (ValidationException $e) {
+            return back()->withInput()->withErrors($e->errors());
         }
 
-        return back()->with('success', 'Sales order fulfilled and stock deducted.');
+        return redirect()->route('sales-orders.show', $salesOrder)->with('success', 'Sales order updated.');
+    }
+
+    public function submit(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($salesOrder->customer_id);
+
+        try {
+            $this->orders->submit($salesOrder);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Sales order submitted for approval.');
+    }
+
+    public function approve(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canApprove(), 403);
+
+        try {
+            $this->approvals->approve($salesOrder);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Sales order approved.');
+    }
+
+    public function reject(Request $request, SalesOrder $salesOrder)
+    {
+        abort_unless($this->canApprove(), 403);
+
+        $data = $request->validate([
+            'rejection_reason' => ['required', 'string', 'max:1000'],
+        ]);
+
+        try {
+            $this->approvals->reject($salesOrder, $data['rejection_reason']);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Sales order rejected.');
+    }
+
+    public function print(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canView(), 403);
+        $this->authorizeRecord($salesOrder->customer_id);
+
+        $salesOrder->load(['customer', 'warehouse', 'salesPerson', 'createdBy', 'items.product']);
+
+        return view('sales.orders.print', compact('salesOrder'));
+    }
+
+    public function reserve(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canReserve(), 403);
+
+        try {
+            $reservation = $this->reservations->reserveForOrder($salesOrder);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return redirect()
+            ->route('sales-orders.reservation', $salesOrder)
+            ->with('success', 'Stock reserved ('.$reservation->reservation_number.'). Physical stock unchanged.');
+    }
+
+    public function reservation(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canView(), 403);
+        $this->authorizeRecord($salesOrder->customer_id);
+
+        $salesOrder->load(['customer', 'warehouse', 'items.product']);
+        $reservation = $this->reservations->activeReservationFor($salesOrder)
+            ?: $salesOrder->reservations()->with(['items.product', 'reservedBy'])->latest('id')->first();
+
+        $stockPreview = $this->stockPreviewForOrder($salesOrder);
+
+        return view('sales.orders.reservation', [
+            'salesOrder' => $salesOrder,
+            'reservation' => $reservation,
+            'stockPreview' => $stockPreview,
+            'canReserve' => $this->canReserve(),
+        ]);
+    }
+
+    /**
+     * Legacy fulfill retired (Phase 5.12.9) — retained as 410 Gone; never mutates stock.
+     * Stock-out must go through DispatchService + InventoryService only.
+     */
+    public function fulfill(SalesOrder $salesOrder)
+    {
+        abort_unless($this->canManage(), 403);
+
+        abort(410, 'Legacy fulfill is retired. Create and post a dispatch to issue stock via InventoryService.');
+    }
+
+
+    /**
+     * @return array<int, array{physical:int, reserved:int, available:int}>
+     */
+    private function stockPreviewForOrder(SalesOrder $salesOrder): array
+    {
+        $productIds = $salesOrder->items->pluck('product_id')->unique()->filter()->values();
+        if ($productIds->isEmpty()) {
+            return [];
+        }
+
+        $stocks = WarehouseStock::query()
+            ->where('warehouse_id', $salesOrder->warehouse_id)
+            ->whereIn('product_id', $productIds)
+            ->get()
+            ->keyBy('product_id');
+
+        $preview = [];
+        foreach ($salesOrder->items as $item) {
+            $stock = $stocks->get($item->product_id);
+            $preview[$item->id] = [
+                'physical' => (int) ($stock?->quantity ?? 0),
+                'reserved' => (int) ($stock?->reserved_quantity ?? 0),
+                'available' => (int) ($stock?->availableQuantity() ?? 0),
+            ];
+        }
+
+        return $preview;
     }
 
     public function createInvoice(SalesOrder $salesOrder)
     {
-        abort_unless(Auth::user()->canOperateOrders(), 403);
+        abort_unless($this->canManage(), 403);
 
-        if ($salesOrder->invoice) {
-            return redirect()->route('sales-invoices.show', $salesOrder->invoice)
-                ->with('success', 'Invoice already exists for this order.');
+        try {
+            $result = $this->invoices->createFromSalesOrder($salesOrder);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
         }
 
-        if ($salesOrder->status === 'cancelled') {
-            return back()->withErrors(['status' => 'Cannot invoice a cancelled order.']);
-        }
-
-        $invoice = DB::transaction(function () use ($salesOrder) {
-            $salesOrder->load('items');
-
-            $invoice = SalesInvoice::create([
-                'invoice_number' => DocumentNumber::make('INV'),
-                'sales_order_id' => $salesOrder->id,
-                'customer_id' => $salesOrder->customer_id,
-                'warehouse_id' => $salesOrder->warehouse_id,
-                'sales_person_id' => $salesOrder->sales_person_id,
-                'sales_partner_id' => $salesOrder->sales_partner_id,
-                'created_by' => Auth::id(),
-                'status' => 'submitted',
-                'invoice_date' => now()->toDateString(),
-                'due_date' => now()->addDays(15)->toDateString(),
-                'total' => $salesOrder->total,
-                'amount_paid' => 0,
-                'notes' => 'Generated from '.$salesOrder->order_number,
-            ]);
-
-            foreach ($salesOrder->items as $item) {
-                SalesInvoiceItem::create([
-                    'sales_invoice_id' => $invoice->id,
-                    'product_id' => $item->product_id,
-                    'quantity' => $item->quantity,
-                    'unit_price' => $item->unit_price,
-                ]);
-            }
-
-            return $invoice;
-        });
-
-        return redirect()->route('sales-invoices.show', $invoice)->with('success', 'Sales invoice created.');
+        return redirect()
+            ->route('sales-invoices.show', $result['invoice'])
+            ->with('success', $result['created']
+                ? 'Sales invoice created.'
+                : 'Invoice already exists for this order.');
     }
 
-    public function cancel(SalesOrder $salesOrder)
+    public function cancel(Request $request, SalesOrder $salesOrder)
     {
+        abort_unless($this->canManage() || auth()->user()->isCustomer(), 403);
         $this->authorizeRecord($salesOrder->customer_id);
 
-        if ($salesOrder->status === 'fulfilled') {
-            return back()->withErrors(['status' => 'Fulfilled orders cannot be cancelled.']);
+        try {
+            $this->orders->cancel($salesOrder, $request->input('cancellation_reason'));
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
         }
 
-        $salesOrder->update(['status' => 'cancelled']);
-
         return back()->with('success', 'Sales order cancelled.');
+    }
+
+    private function header(array $data): array
+    {
+        return [
+            'customer_id' => $data['customer_id'],
+            'warehouse_id' => $data['warehouse_id'],
+            'sales_person_id' => $data['sales_person_id'] ?? null,
+            'sales_partner_id' => $data['sales_partner_id'] ?? null,
+            'quotation_id' => $data['quotation_id'] ?? null,
+            'blanket_order_id' => $data['blanket_order_id'] ?? null,
+            'order_date' => $data['order_date'],
+            'expected_delivery_date' => $data['expected_delivery_date'] ?? null,
+            'billing_address' => $data['billing_address'] ?? null,
+            'shipping_address' => $data['shipping_address'] ?? null,
+            'payment_terms' => $data['payment_terms'] ?? null,
+            'notes' => $data['notes'] ?? null,
+        ];
     }
 
     private function formData(): array
@@ -245,46 +402,12 @@ class SalesOrderController extends Controller
                 ? collect([$linked])
                 : Customer::where('is_active', true)->orderBy('name')->get(),
             'warehouses' => Warehouse::where('is_active', true)->orderBy('name')->get(),
-            'products' => Product::where('is_active', true)->orderBy('name')->get(),
+            'products' => Product::where('is_active', true)->orderBy('name')->get(['id', 'sku', 'name', 'sell_price', 'description']),
             'persons' => SalesPerson::where('is_active', true)->orderBy('name')->get(),
             'partners' => SalesPartner::where('is_active', true)->orderBy('name')->get(),
             'blankets' => BlanketOrder::where('status', 'active')->with('customer')->latest()->get(),
             'isCustomer' => auth()->user()->isCustomer(),
         ];
-    }
-
-    private function consumeBlanketQuantities(int $blanketOrderId, array $items): void
-    {
-        $blanket = BlanketOrder::query()->whereKey($blanketOrderId)->lockForUpdate()->firstOrFail();
-
-        if ($blanket->status !== 'active') {
-            throw new InvalidArgumentException('Blanket order is not active.');
-        }
-
-        foreach ($items as $item) {
-            $line = BlanketOrderItem::query()
-                ->where('blanket_order_id', $blanket->id)
-                ->where('product_id', $item['product_id'])
-                ->lockForUpdate()
-                ->first();
-
-            if (! $line) {
-                throw new InvalidArgumentException('Product is not part of the selected blanket order.');
-            }
-
-            if ($line->remainingQuantity() < (int) $item['quantity']) {
-                throw new InvalidArgumentException(
-                    'Blanket remaining qty exceeded for product #'.$item['product_id'].'. Remaining: '.$line->remainingQuantity()
-                );
-            }
-
-            $line->increment('ordered_quantity', (int) $item['quantity']);
-        }
-
-        $blanket->load('items');
-        if ($blanket->items->every(fn (BlanketOrderItem $i) => $i->remainingQuantity() === 0)) {
-            $blanket->update(['status' => 'completed']);
-        }
     }
 
     private function authorizeRecord(?int $customerId): void
@@ -293,5 +416,44 @@ class SalesOrderController extends Controller
         if (Auth::user()->isCustomer() && $linked?->id !== $customerId) {
             abort(403);
         }
+    }
+
+    private function canView(): bool
+    {
+        $user = auth()->user();
+
+        return $user->hasPermission('sales_orders.view')
+            || $user->hasPermission('sales_orders.manage')
+            || $user->canOperateOrders()
+            || $user->isAdmin()
+            || $user->isCustomer();
+    }
+
+    private function canManage(): bool
+    {
+        $user = auth()->user();
+
+        return $user->hasPermission('sales_orders.create')
+            || $user->hasPermission('sales_orders.update')
+            || $user->hasPermission('sales_orders.manage')
+            || $user->canOperateOrders()
+            || $user->isAdmin();
+    }
+
+    private function canApprove(): bool
+    {
+        return (bool) auth()->user()?->canApproveSalesOrders();
+    }
+
+    private function canReserve(): bool
+    {
+        $user = auth()->user();
+
+        return $user->hasPermission('sales_orders.reserve')
+            || $user->hasPermission('sales_orders.confirm')
+            || $user->hasPermission('sales_orders.manage')
+            || $user->canOperateOrders()
+            || $user->isAdmin()
+            || $user->isManager();
     }
 }

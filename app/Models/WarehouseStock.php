@@ -2,18 +2,22 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\TrustsServiceAssignment;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class WarehouseStock extends Model
 {
+    use TrustsServiceAssignment;
+
+    /**
+     * Physical / reserved quantity and average_cost are InventoryService-only.
+     */
     protected $fillable = [
         'warehouse_id',
         'product_id',
-        'quantity',
-        'reserved_quantity',
-        'average_cost',
     ];
+
 
     protected function casts(): array
     {

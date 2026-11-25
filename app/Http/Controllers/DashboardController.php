@@ -17,16 +17,13 @@ class DashboardController extends Controller
     public function index()
     {
         $totalProducts = Product::count();
-        $inventoryValue = (float) WarehouseStock::query()
-            ->selectRaw('COALESCE(SUM(quantity * average_cost), 0) as value')
-            ->value('value');
-
         $totalOrders = SalesOrder::count() + PurchaseOrder::count();
         $lowStock = WarehouseStock::query()
             ->join('products', 'products.id', '=', 'warehouse_stocks.product_id')
             ->whereColumn('warehouse_stocks.quantity', '<=', 'products.reorder_level')
             ->count();
         $openAlertCount = \App\Models\StockAlert::query()->open()->count();
+
 
         $categoryStock = Category::query()
             ->leftJoin('products', 'products.category_id', '=', 'categories.id')
@@ -87,17 +84,30 @@ class DashboardController extends Controller
             ->get();
         $recentActivities = ActivityLog::with('user')->latest()->take(8)->get();
 
+        $soStatusCounts = SalesOrder::query()
+            ->selectRaw('status, COUNT(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
         $orderStatus = [
-            'confirmed' => SalesOrder::where('status', 'confirmed')->count(),
-            'fulfilled' => SalesOrder::where('status', 'fulfilled')->count(),
-            'cancelled' => SalesOrder::where('status', 'cancelled')->count(),
-            'draft' => SalesOrder::where('status', 'draft')->count(),
+            'pending_approval' => (int) ($soStatusCounts[SalesOrder::STATUS_PENDING_APPROVAL] ?? 0),
+            'processing' => (int) ($soStatusCounts[SalesOrder::STATUS_PROCESSING] ?? 0),
+            'dispatched' => (int) ($soStatusCounts[SalesOrder::STATUS_PARTIALLY_DISPATCHED] ?? 0)
+                + (int) ($soStatusCounts[SalesOrder::STATUS_DISPATCHED] ?? 0),
+            'delivered' => (int) ($soStatusCounts[SalesOrder::STATUS_DELIVERED] ?? 0),
+            'cancelled' => (int) ($soStatusCounts[SalesOrder::STATUS_CANCELLED] ?? 0),
+            'draft' => (int) ($soStatusCounts[SalesOrder::STATUS_DRAFT] ?? 0),
         ];
+
+        $stockTotals = WarehouseStock::query()
+            ->selectRaw('COALESCE(SUM(quantity), 0) as units, COALESCE(SUM(quantity * average_cost), 0) as value')
+            ->first();
 
         return view('dashboard.index', [
             'kpis' => [
                 'products' => $totalProducts,
-                'inventory_value' => $inventoryValue,
+                'inventory_value' => (float) ($stockTotals->value ?? 0),
+
                 'orders' => $totalOrders,
                 'low_stock' => $lowStock,
                 'open_alerts' => $openAlertCount,
@@ -114,7 +124,7 @@ class DashboardController extends Controller
             'recentActivities' => $recentActivities,
             'orderStatus' => $orderStatus,
             'totalWarehouses' => Warehouse::count(),
-            'totalUnits' => (int) WarehouseStock::sum('quantity'),
+            'totalUnits' => (int) ($stockTotals->units ?? 0),
         ]);
     }
 }

@@ -51,7 +51,7 @@
                 <a href="{{ route('sales-orders.show', $order) }}" class="flex items-center justify-between rounded-xl border border-white/10 bg-ss-card-2 px-3 py-2 hover:border-ss-primary/30">
                     <div>
                         <div class="text-sm font-medium">{{ $order->order_number }}</div>
-                        <div class="text-xs text-ss-muted capitalize">{{ $order->status }} · {{ $order->created_at?->diffForHumans() }}</div>
+                        <div class="text-xs text-ss-muted">{{ method_exists($order, 'statusLabel') ? $order->statusLabel() : ucfirst($order->status) }} · {{ $order->created_at?->diffForHumans() }}</div>
                     </div>
                     <div class="font-semibold">${{ number_format($order->total, 2) }}</div>
                 </a>
@@ -66,7 +66,7 @@
                 <a href="{{ route('quotations.show', $quotation) }}" class="flex items-center justify-between rounded-xl border border-white/10 bg-ss-card-2 px-3 py-2 hover:border-ss-primary/30">
                     <div>
                         <div class="text-sm font-medium">{{ $quotation->quotation_number }}</div>
-                        <div class="text-xs text-ss-muted capitalize">{{ $quotation->status }}</div>
+                        <div class="text-xs text-ss-muted">{{ method_exists($quotation, 'statusLabel') ? $quotation->statusLabel() : ucfirst($quotation->status) }}</div>
                     </div>
                     <div class="font-semibold">${{ number_format($quotation->total, 2) }}</div>
                 </a>

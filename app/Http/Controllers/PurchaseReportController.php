@@ -95,6 +95,7 @@ class PurchaseReportController extends Controller
             ->groupBy('supplier_id')
             ->with('supplier')
             ->orderByDesc('ordered_value')
+            ->limit(SalesReportController::AGGREGATION_LIMIT)
             ->get();
 
         return view('purchase.report-supplier', compact('rows'));
@@ -115,7 +116,9 @@ class PurchaseReportController extends Controller
             ->groupBy('product_id')
             ->with('product')
             ->orderByDesc('ordered_value')
+            ->limit(SalesReportController::AGGREGATION_LIMIT)
             ->get();
+
 
         return view('purchase.report-product', [
             'rows' => $rows,

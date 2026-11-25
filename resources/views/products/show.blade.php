@@ -24,13 +24,21 @@
     <div class="flex flex-col gap-2 sm:flex-row">
         @if($canManage)
             <a href="{{ route('products.edit', $product) }}" class="btn-primary w-full justify-center sm:w-auto">Edit</a>
-            <x-confirm-delete
-                :action="route('products.destroy', $product)"
-                title="Delete product?"
-                :message="count($blockers) ? implode(' ', $blockers) : 'Delete this product permanently?'"
-                class="w-full sm:w-auto"
-                buttonClass="btn-danger w-full justify-center"
-            />
+            @if($product->is_active && count($blockers))
+                <form method="POST" action="{{ route('products.deactivate', $product) }}" class="w-full sm:w-auto">
+                    @csrf
+                    <button type="submit" class="btn-secondary w-full justify-center">Deactivate</button>
+                </form>
+            @endif
+            @if(count($blockers) === 0)
+                <x-confirm-delete
+                    :action="route('products.destroy', $product)"
+                    title="Delete product?"
+                    message="Delete this product permanently?"
+                    class="w-full sm:w-auto"
+                    buttonClass="btn-danger w-full justify-center"
+                />
+            @endif
         @endif
         <a href="{{ route('products.index') }}" class="btn-secondary w-full justify-center sm:w-auto">Back</a>
     </div>

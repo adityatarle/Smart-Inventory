@@ -20,6 +20,11 @@ class InventoryService
     /**
      * Post an immutable ledger entry and update warehouse balance.
      * Positive quantity = stock in, negative = stock out.
+     *
+     * ATP (available to promise) = physical quantity − reserved quantity.
+     * Outbound posts are checked under lockForUpdate:
+     * - Never consume reserved quantity (even when allowNegative is true).
+     * - allowNegative may take physical below zero only when reserved_quantity is 0.
      */
     public function post(
         int $warehouseId,
@@ -51,32 +56,36 @@ class InventoryService
             $transactionDate,
             $allowNegative
         ) {
-            $stock = WarehouseStock::query()->firstOrCreate(
-                [
-                    'warehouse_id' => $warehouseId,
-                    'product_id' => $productId,
-                ],
-                [
-                    'quantity' => 0,
-                    'reserved_quantity' => 0,
-                    'average_cost' => 0,
-                ]
-            );
-
-            $stock = WarehouseStock::query()
-                ->whereKey($stock->id)
-                ->lockForUpdate()
-                ->firstOrFail();
+            $stock = $this->lockStockRow($warehouseId, $productId);
 
             $oldQty = (int) $stock->quantity;
+            $reserved = max(0, (int) $stock->reserved_quantity);
             $oldAvg = (float) $stock->average_cost;
             $newQty = $oldQty + $quantityChange;
+            $available = max(0, $oldQty - $reserved);
 
-            if (! $allowNegative && $newQty < 0) {
-                $product = Product::find($productId);
-                throw new InvalidArgumentException(
-                    'Insufficient stock for '.($product?->name ?? 'product').". Available: {$oldQty}."
-                );
+            if ($quantityChange < 0) {
+                $needed = abs($quantityChange);
+
+                // Consuming more than ATP would invade reserved stock (or exceed free qty).
+                if ($needed > $available) {
+                    // allowNegative may go below zero only with zero reserved — never eat reserved.
+                    if ($reserved > 0 || ! $allowNegative) {
+                        $product = Product::find($productId);
+                        throw new InvalidArgumentException(
+                            'Insufficient available stock for '.($product?->name ?? 'product')
+                            .". Available: {$available}, reserved: {$reserved}, physical: {$oldQty}."
+                        );
+                    }
+                }
+
+                if (! $allowNegative && $newQty < 0) {
+                    $product = Product::find($productId);
+                    throw new InvalidArgumentException(
+                        'Insufficient stock for '.($product?->name ?? 'product')
+                        .". Available: {$available}."
+                    );
+                }
             }
 
             $isInbound = $quantityChange > 0;
@@ -92,10 +101,11 @@ class InventoryService
                 $newAvg = $newQty <= 0 ? 0.0 : $oldAvg;
             }
 
-            $stock->update([
+            $stock->updateTrusted([
                 'quantity' => $newQty,
                 'average_cost' => round($newAvg, 4),
             ]);
+
 
             $movement = StockMovement::create([
                 'document_number' => $documentNumber ?: DocumentNumber::make('MOV'),
@@ -189,8 +199,7 @@ class InventoryService
             throw new InvalidArgumentException('Issue quantity must be positive.');
         }
 
-        $this->ensureAvailable($warehouseId, $productId, $quantity);
-
+        // ATP is enforced inside post() under lockForUpdate — do not check unlocked here.
         return $this->post(
             $warehouseId,
             $productId,
@@ -219,8 +228,7 @@ class InventoryService
             throw new InvalidArgumentException('Transfer-out quantity must be positive.');
         }
 
-        $this->ensureAvailable($warehouseId, $productId, $quantity);
-
+        // ATP is enforced inside post() under lockForUpdate.
         return $this->post(
             $warehouseId,
             $productId,
@@ -323,21 +331,28 @@ class InventoryService
         );
     }
 
+    /**
+     * Locked ATP preview/check. Prefer relying on post() for authoritative enforcement.
+     * When called inside an outer transaction that later posts, the lock is held for the outer txn.
+     */
     public function ensureAvailable(int $warehouseId, int $productId, int $quantity): void
     {
-        $stock = WarehouseStock::query()
-            ->where('warehouse_id', $warehouseId)
-            ->where('product_id', $productId)
-            ->first();
+        DB::transaction(function () use ($warehouseId, $productId, $quantity) {
+            $stock = WarehouseStock::query()
+                ->where('warehouse_id', $warehouseId)
+                ->where('product_id', $productId)
+                ->lockForUpdate()
+                ->first();
 
-        $available = $stock?->availableQuantity() ?? 0;
+            $available = $stock?->availableQuantity() ?? 0;
 
-        if ($available < $quantity) {
-            $product = Product::find($productId);
-            throw new InvalidArgumentException(
-                'Insufficient stock for '.($product?->name ?? 'product').". Available: {$available}."
-            );
-        }
+            if ($available < $quantity) {
+                $product = Product::find($productId);
+                throw new InvalidArgumentException(
+                    'Insufficient stock for '.($product?->name ?? 'product').". Available: {$available}."
+                );
+            }
+        });
     }
 
     public function inventoryValue(?int $warehouseId = null): float
@@ -348,6 +363,44 @@ class InventoryService
         }
 
         return (float) $query->selectRaw('COALESCE(SUM(quantity * average_cost), 0) as value')->value('value');
+    }
+
+    /**
+     * Create (if missing) then lock the warehouse_stocks row for update.
+     */
+    private function lockStockRow(int $warehouseId, int $productId): WarehouseStock
+    {
+        try {
+            $stock = WarehouseStock::query()->firstOrCreate(
+                [
+                    'warehouse_id' => $warehouseId,
+                    'product_id' => $productId,
+                ]
+            );
+            if ($stock->wasRecentlyCreated) {
+                $stock->updateTrusted([
+                    'quantity' => 0,
+                    'reserved_quantity' => 0,
+                    'average_cost' => 0,
+                ]);
+            }
+
+        } catch (\Illuminate\Database\QueryException $e) {
+            // Concurrent firstOrCreate on unique (warehouse_id, product_id) — re-read.
+            $stock = WarehouseStock::query()
+                ->where('warehouse_id', $warehouseId)
+                ->where('product_id', $productId)
+                ->first();
+
+            if (! $stock) {
+                throw $e;
+            }
+        }
+
+        return WarehouseStock::query()
+            ->whereKey($stock->id)
+            ->lockForUpdate()
+            ->firstOrFail();
     }
 
     private function fallbackUnitCost(int $productId, float $currentAvg): float

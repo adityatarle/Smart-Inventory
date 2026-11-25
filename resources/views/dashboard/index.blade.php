@@ -73,7 +73,7 @@
         <div class="space-y-3">
             @foreach($orderStatus as $status => $count)
                 <div class="flex items-center justify-between rounded-xl border border-white/10 bg-ss-card-2 px-3 py-2 text-sm">
-                    <span class="capitalize text-ss-muted">{{ $status }}</span>
+                    <span class="capitalize text-ss-muted">{{ str_replace('_', ' ', $status) }}</span>
                     <span class="font-semibold">{{ $count }}</span>
                 </div>
             @endforeach

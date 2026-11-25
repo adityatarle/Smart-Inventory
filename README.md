@@ -1,59 +1,82 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# SmartStock
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Laravel 12 ERP for inventory, purchasing, sales fulfilment, and financial management. Stack: **PHP 8.2**, **MariaDB/MySQL**, Blade UI (dark ERP theme). PHPUnit uses SQLite by default; staging scripts verify MariaDB concurrency.
 
-## About Laravel
+## Current status
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+Through **Phase 6.6** (Credit Notes & Debit Notes). Phase 6.7 is not started.
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+| Area | Coverage |
+|------|----------|
+| Phases 1–4 | RBAC, products/warehouses/suppliers/customers, stock ledger, POs & GRNs |
+| Phase 5 / 5.12 | Quotations, sales orders, reservations, pick/pack, dispatch, delivery, returns, invoices |
+| Phase 6.2 | Chart of accounts, fiscal years/periods, journals, GL, system account mappings |
+| Phase 6.3 | Bank & cash accounts, bank transactions, transfers |
+| Phase 6.4 | Customer receipts, AR outstanding/ageing/statements |
+| Phase 6.5 | Supplier bills & payments, AP outstanding/ageing/statements |
+| Phase 6.6 | Sales credit notes, purchase debit notes, AR/AP adjustments (no auto refunds/payments) |
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Requirements
 
-## Learning Laravel
+- PHP 8.2+
+- Composer
+- MariaDB 10.x / MySQL 8 (app) or SQLite (PHPUnit)
+- Node optional (Tailwind/Vite assets if building frontend)
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+## Setup
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+```bash
+composer install
+cp .env.example .env
+php artisan key:generate
+# Configure DB_* in .env for MariaDB
+php artisan migrate --seed
+php artisan serve
+```
 
-## Laravel Sponsors
+Default seeded users come from `RolePermissionSeeder` (e.g. `superadmin@smartstock.test`). Change passwords in non-local environments.
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+Accounting seed (`AccountingFoundationSeeder`) creates the chart of accounts and system account mappings used by journals, AR/AP, and credit/debit notes.
 
-### Premium Partners
+## Testing
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+```bash
+# Full suite (SQLite via phpunit.xml)
+php vendor/bin/phpunit
 
-## Contributing
+# Phase-focused
+php vendor/bin/phpunit --filter Phase66CreditDebitNotesTest
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+# MariaDB staging concurrency (Phase 6.6)
+php scripts/verify_phase66_concurrency.php
+```
 
-## Code of Conduct
+Recent suite baseline: **261** tests, **832** assertions (a few SQLite concurrency skips are expected).
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+## Phase 6.6 notes
 
-## Security Vulnerabilities
+- Credit notes: Dr Sales Returns (+ Tax Payable) · Cr AR once; applications update `sales_invoices.amount_credited`.
+- Debit notes: Dr AP · Cr Inventory/Expense (+ Tax Receivable); applications update `supplier_bills.amount_debited`.
+- No automatic cash refunds, supplier payments, or bank movements from notes.
+- Posted notes are immutable; corrections require reverse + replacement via `JournalService`.
+- Supplier returns module is **not** present — debit notes only store an optional free-text return reference.
+- Design/audit: `docs/phase66-credit-debit-notes-audit.md`
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## Permissions (Phase 6.6)
+
+- `sales_credit_notes.view|create|update|post|reverse`
+- `purchase_debit_notes.view|create|update|post|reverse`
+
+Storekeepers do not receive financial posting permissions.
+
+## Rollback (Phase 6.6)
+
+1. Reverse posted credit/debit notes.
+2. `php artisan migrate:rollback --step=1` (migration `2026_11_24_180000_phase66_credit_debit_notes`).
+3. Re-seed roles/permissions if needed.
+
+Do not truncate operational data.
 
 ## License
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Proprietary application code. Laravel framework is MIT.

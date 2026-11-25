@@ -152,6 +152,18 @@ class User extends Authenticatable
         return $this->hasRole(['manager']) || $this->role === 'manager';
     }
 
+    /**
+     * Authoritative sales-order approval / rejection gate.
+     * Used by SalesOrderController and SalesApprovalService so both agree.
+     */
+    public function canApproveSalesOrders(): bool
+    {
+        return $this->hasPermission('sales_orders.approve')
+            || $this->hasPermission('sales_orders.manage')
+            || $this->isAdmin()
+            || $this->isManager();
+    }
+
     public function isStaff(): bool
     {
         return $this->hasRole(['storekeeper']) || $this->role === 'staff';

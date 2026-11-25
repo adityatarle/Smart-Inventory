@@ -112,6 +112,20 @@ class WarehouseController extends Controller
         return redirect()->route('warehouses.index')->with('success', 'Warehouse deleted.');
     }
 
+    public function deactivate(Warehouse $warehouse)
+    {
+        abort_unless(
+            auth()->user()->hasPermission('warehouses.update')
+            || auth()->user()->hasPermission('warehouses.manage')
+            || auth()->user()->canManageInventory(),
+            403
+        );
+
+        $this->warehouses->deactivate($warehouse);
+
+        return back()->with('success', 'Warehouse deactivated. Stock and movement history were preserved.');
+    }
+
     private function canView(): bool
     {
         $user = auth()->user();

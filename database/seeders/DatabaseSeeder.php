@@ -23,6 +23,7 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $this->call(RolePermissionSeeder::class);
+        $this->call(AccountingFoundationSeeder::class);
 
         User::updateOrCreate(
             ['email' => 'customer@smart.test'],
@@ -153,16 +154,31 @@ class DatabaseSeeder extends Seeder
                 'sales_partner_id' => $partner->id,
                 'created_by' => $admin->id,
                 'status' => 'sent',
+                'quotation_date' => now()->toDateString(),
                 'valid_until' => now()->addDays(20),
+                'billing_address' => $customer->billing_address,
+                'shipping_address' => $customer->shipping_address,
+                'subtotal' => 119.94,
+                'discount_amount' => 0,
+                'tax_amount' => 0,
                 'total' => 119.94,
                 'notes' => 'Seed quotation',
+                'sent_at' => now(),
             ]);
 
             QuotationItem::create([
                 'quotation_id' => $quotation->id,
                 'product_id' => $productModels[0]->id,
+                'sku' => $productModels[0]->sku,
+                'description' => $productModels[0]->name,
                 'quantity' => 6,
                 'unit_price' => 19.99,
+                'discount_percent' => 0,
+                'tax_percent' => 0,
+                'discount_amount' => 0,
+                'tax_amount' => 0,
+                'line_subtotal' => 119.94,
+                'line_total' => 119.94,
             ]);
         }
 

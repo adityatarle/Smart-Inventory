@@ -2,13 +2,28 @@
 
 namespace App\Services;
 
+use App\Models\BlanketOrderItem;
+use App\Models\DispatchItem;
+use App\Models\GoodsReceiptItem;
+use App\Models\PickListItem;
 use App\Models\Product;
 use App\Models\PurchaseOrderItem;
 use App\Models\QuotationItem;
+use App\Models\SalesInvoiceItem;
 use App\Models\SalesOrderItem;
+use App\Models\SalesReturnItem;
+use App\Models\StockAdjustmentItem;
+use App\Models\StockAlert;
+use App\Models\StockIssueItem;
+use App\Models\StockMovement;
+use App\Models\StockReceiptItem;
+use App\Models\StockReservationItem;
+use App\Models\StockTransferItem;
+use App\Models\WarehouseStock;
 use App\Support\DocumentNumber;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -80,25 +95,57 @@ class ProductService
         });
     }
 
+    public function deactivate(Product $product): Product
+    {
+        return DB::transaction(function () use ($product) {
+            $product->update(['is_active' => false]);
+            $this->logger->log('product.deactivated', "Deactivated product {$product->sku}", 'products', $product);
+
+            return $product->refresh();
+        });
+    }
+
     public function deletionBlockers(Product $product): array
     {
         $blockers = [];
+        $id = $product->id;
 
-        $stockQty = (int) $product->stocks()->sum('quantity');
-        if ($stockQty > 0) {
-            $blockers[] = "It still has {$stockQty} units in warehouse stock.";
+        if (WarehouseStock::query()->where('product_id', $id)->exists()) {
+            $qty = (int) WarehouseStock::query()->where('product_id', $id)->sum('quantity');
+            $blockers[] = $qty > 0
+                ? "It has warehouse stock rows (quantity {$qty}). Deactivate instead of deleting."
+                : 'It has warehouse stock history rows (including zero balances). Deactivate instead of deleting.';
         }
 
-        if (PurchaseOrderItem::where('product_id', $product->id)->exists()) {
-            $blockers[] = 'It is referenced by purchase order items.';
+        if (StockMovement::query()->where('product_id', $id)->exists()) {
+            $blockers[] = 'It has historical stock movements.';
         }
 
-        if (SalesOrderItem::where('product_id', $product->id)->exists()) {
-            $blockers[] = 'It is referenced by sales order items.';
-        }
+        $referenceChecks = [
+            [PurchaseOrderItem::class, 'purchase order items'],
+            [GoodsReceiptItem::class, 'goods receipt items'],
+            [SalesOrderItem::class, 'sales order items'],
+            [QuotationItem::class, 'quotation items'],
+            [BlanketOrderItem::class, 'blanket order items'],
+            [SalesInvoiceItem::class, 'sales invoice items'],
+            [DispatchItem::class, 'dispatch items'],
+            [PickListItem::class, 'pick list items'],
+            [StockReservationItem::class, 'stock reservation items'],
+            [SalesReturnItem::class, 'sales return items'],
+            [StockReceiptItem::class, 'stock receipt items'],
+            [StockIssueItem::class, 'stock issue items'],
+            [StockAdjustmentItem::class, 'stock adjustment items'],
+            [StockTransferItem::class, 'stock transfer items'],
+            [StockAlert::class, 'stock alerts'],
+        ];
 
-        if (QuotationItem::where('product_id', $product->id)->exists()) {
-            $blockers[] = 'It is referenced by quotation items.';
+        foreach ($referenceChecks as [$model, $label]) {
+            if (! class_exists($model) || ! Schema::hasTable((new $model)->getTable())) {
+                continue;
+            }
+            if ($model::query()->where('product_id', $id)->exists()) {
+                $blockers[] = "It is referenced by {$label}.";
+            }
         }
 
         return $blockers;

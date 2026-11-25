@@ -2,11 +2,15 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\TrustsServiceAssignment;
+use App\Support\DocumentPricing;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SalesInvoiceItem extends Model
 {
+    use TrustsServiceAssignment;
+
     protected $fillable = [
         'sales_invoice_id',
         'product_id',
@@ -33,6 +37,6 @@ class SalesInvoiceItem extends Model
 
     public function lineTotal(): float
     {
-        return (float) $this->quantity * (float) $this->unit_price;
+        return DocumentPricing::invoiceLineTotal((int) $this->quantity, $this->unit_price ?? 0);
     }
 }

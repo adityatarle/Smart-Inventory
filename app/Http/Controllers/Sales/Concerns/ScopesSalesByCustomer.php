@@ -29,4 +29,31 @@ trait ScopesSalesByCustomer
 
         return $query;
     }
+
+    /**
+     * Scope documents that store customer via a related sales order (e.g. pick lists).
+     */
+    protected function scopeForCustomerViaSalesOrder(Builder $query, string $relation = 'salesOrder'): Builder
+    {
+        $customer = $this->linkedCustomer();
+
+        if (Auth::user()?->isCustomer()) {
+            return $query->whereHas($relation, fn (Builder $q) => $q->where('customer_id', $customer?->id ?? 0));
+        }
+
+        return $query;
+    }
+
+    /**
+     * Customer-role users may only access documents belonging to their linked customer.
+     * Staff / admin / manager access is unchanged.
+     */
+    protected function authorizeRecord(?int $customerId): void
+    {
+        $linked = $this->linkedCustomer();
+
+        if (Auth::user()?->isCustomer() && $linked?->id !== $customerId) {
+            abort(403);
+        }
+    }
 }

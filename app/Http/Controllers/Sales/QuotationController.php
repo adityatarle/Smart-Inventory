@@ -4,178 +4,248 @@ namespace App\Http\Controllers\Sales;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Sales\Concerns\ScopesSalesByCustomer;
+use App\Http\Requests\StoreQuotationRequest;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Models\Quotation;
-use App\Models\QuotationItem;
-use App\Models\SalesOrder;
-use App\Models\SalesOrderItem;
 use App\Models\SalesPartner;
 use App\Models\SalesPerson;
 use App\Models\Warehouse;
-use App\Support\DocumentNumber;
+use App\Services\QuotationService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class QuotationController extends Controller
 {
     use ScopesSalesByCustomer;
 
-    public function index()
+    public function __construct(private readonly QuotationService $quotations)
     {
+    }
+
+    public function index(Request $request)
+    {
+        abort_unless($this->canView(), 403);
+
         $quotations = $this->scopeForCustomerRole(
             Quotation::query()->with(['customer', 'warehouse', 'salesPerson'])
-        )->latest()->paginate(12);
+        )
+            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->status))
+            ->when($request->filled('customer_id'), fn ($q) => $q->where('customer_id', $request->customer_id))
+            ->when($request->filled('warehouse_id'), fn ($q) => $q->where('warehouse_id', $request->warehouse_id))
+            ->when($request->filled('search'), function ($q) use ($request) {
+                $term = '%'.$request->search.'%';
+                $q->where(function ($inner) use ($term) {
+                    $inner->where('quotation_number', 'like', $term)
+                        ->orWhere('notes', 'like', $term)
+                        ->orWhereHas('customer', fn ($c) => $c->where('name', 'like', $term)->orWhere('code', 'like', $term));
+                });
+            })
+            ->latest()
+            ->paginate(12)
+            ->withQueryString();
 
-        return view('sales.quotations.index', compact('quotations'));
+        return view('sales.quotations.index', [
+            'quotations' => $quotations,
+            'customers' => Customer::query()->where('is_active', true)->orderBy('name')->get(['id', 'name', 'code']),
+            'warehouses' => Warehouse::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'statuses' => Quotation::STATUSES,
+            'canManage' => $this->canManage(),
+        ]);
     }
 
     public function create()
     {
-        abort_unless(auth()->user()->canOperateOrders(), 403);
+        abort_unless($this->canManage(), 403);
 
         return view('sales.quotations.create', $this->formData());
     }
 
-    public function store(Request $request)
+    public function store(StoreQuotationRequest $request)
     {
-        abort_unless(auth()->user()->canOperateOrders(), 403);
-        $data = $this->validated($request);
+        $data = $request->validated();
+        $quotation = $this->quotations->createDraft($this->header($data), $data['items']);
 
-        $quotation = DB::transaction(function () use ($data) {
-            $customer = Customer::findOrFail($data['customer_id']);
-            $total = collect($data['items'])->sum(fn ($i) => $i['quantity'] * $i['unit_price']);
-
-            $quotation = Quotation::create([
-                'quotation_number' => DocumentNumber::make('QT'),
-                'customer_id' => $customer->id,
-                'warehouse_id' => $data['warehouse_id'],
-                'sales_person_id' => $data['sales_person_id'] ?? $customer->sales_person_id,
-                'sales_partner_id' => $data['sales_partner_id'] ?? $customer->sales_partner_id,
-                'created_by' => Auth::id(),
-                'status' => $data['status'] ?? 'sent',
-                'valid_until' => $data['valid_until'] ?? now()->addDays(14)->toDateString(),
-                'total' => $total,
-                'notes' => $data['notes'] ?? null,
-            ]);
-
-            foreach ($data['items'] as $item) {
-                QuotationItem::create([
-                    'quotation_id' => $quotation->id,
-                    'product_id' => $item['product_id'],
-                    'quantity' => $item['quantity'],
-                    'unit_price' => $item['unit_price'],
-                ]);
+        if ($request->boolean('send')) {
+            try {
+                $this->quotations->send($quotation);
+            } catch (ValidationException $e) {
+                return redirect()->route('quotations.edit', $quotation)->withErrors($e->errors());
             }
 
-            return $quotation;
-        });
+            return redirect()->route('quotations.show', $quotation)->with('success', 'Quotation created and sent.');
+        }
 
-        return redirect()->route('quotations.show', $quotation)->with('success', 'Quotation created.');
+        return redirect()->route('quotations.show', $quotation)->with('success', 'Draft quotation saved.');
     }
 
     public function show(Quotation $quotation)
     {
+        abort_unless($this->canView(), 403);
         $this->authorizeRecord($quotation->customer_id);
-        $quotation->load(['customer', 'warehouse', 'salesPerson', 'partner', 'createdBy', 'items.product', 'salesOrder']);
 
-        return view('sales.quotations.show', compact('quotation'));
-    }
-
-    public function updateStatus(Request $request, Quotation $quotation)
-    {
-        abort_unless(auth()->user()->canOperateOrders(), 403);
-
-        $data = $request->validate([
-            'status' => ['required', 'in:draft,sent,accepted,rejected,expired'],
+        $quotation->load([
+            'customer', 'warehouse', 'salesPerson', 'partner', 'createdBy',
+            'items.product', 'salesOrder', 'convertedSalesOrder',
         ]);
 
-        if ($quotation->status === 'converted') {
-            return back()->withErrors(['status' => 'Converted quotations cannot change status.']);
+        return view('sales.quotations.show', [
+            'quotation' => $quotation,
+            'canManage' => $this->canManage(),
+        ]);
+    }
+
+    public function edit(Quotation $quotation)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
+        abort_unless($quotation->isEditable(), 403);
+
+        return view('sales.quotations.edit', array_merge($this->formData(), [
+            'quotation' => $quotation->load('items'),
+        ]));
+    }
+
+    public function update(StoreQuotationRequest $request, Quotation $quotation)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
+
+        try {
+            $data = $request->validated();
+            $quotation = $this->quotations->updateDraft($quotation, $this->header($data), $data['items']);
+
+            if ($request->boolean('send')) {
+                $this->quotations->send($quotation);
+            }
+        } catch (ValidationException $e) {
+            return back()->withInput()->withErrors($e->errors());
         }
 
-        $quotation->update(['status' => $data['status']]);
+        return redirect()->route('quotations.show', $quotation)->with('success', 'Quotation updated.');
+    }
 
-        return back()->with('success', 'Quotation status updated.');
+    public function send(Quotation $quotation)
+    {
+        abort_unless($this->canSend(), 403);
+        $this->authorizeRecord($quotation->customer_id);
+
+        try {
+            $this->quotations->send($quotation);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Quotation marked as sent.');
+    }
+
+    public function accept(Quotation $quotation)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
+
+        try {
+            $this->quotations->accept($quotation);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Quotation accepted.');
+    }
+
+    public function reject(Request $request, Quotation $quotation)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
+
+        $data = $request->validate([
+            'rejection_reason' => ['required', 'string', 'max:1000'],
+        ]);
+
+        try {
+            $this->quotations->reject($quotation, $data['rejection_reason']);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Quotation rejected.');
+    }
+
+    public function expire(Quotation $quotation)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
+
+        try {
+            $this->quotations->expire($quotation);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', 'Quotation expired.');
     }
 
     public function convert(Quotation $quotation)
     {
-        abort_unless(auth()->user()->canOperateOrders(), 403);
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
 
-        if ($quotation->status === 'converted') {
-            return back()->withErrors(['status' => 'Already converted.']);
+        try {
+            $order = $this->quotations->convertToSalesOrder($quotation);
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
         }
 
-        if (! in_array($quotation->status, ['sent', 'accepted', 'draft'], true)) {
-            return back()->withErrors(['status' => 'Only draft/sent/accepted quotations can convert.']);
-        }
+        return redirect()->route('sales-orders.show', $order)
+            ->with('success', 'Quotation converted to sales order '.$order->order_number.'.');
+    }
 
-        $order = DB::transaction(function () use ($quotation) {
-            $quotation->load(['items', 'customer']);
+    public function duplicate(Quotation $quotation)
+    {
+        abort_unless($this->canManage(), 403);
+        $this->authorizeRecord($quotation->customer_id);
 
-            $order = SalesOrder::create([
-                'order_number' => DocumentNumber::make('SO'),
-                'warehouse_id' => $quotation->warehouse_id,
-                'customer_id' => $quotation->customer_id,
-                'sales_person_id' => $quotation->sales_person_id,
-                'sales_partner_id' => $quotation->sales_partner_id,
-                'quotation_id' => $quotation->id,
-                'created_by' => Auth::id(),
-                'customer_name' => $quotation->customer?->name,
-                'status' => 'confirmed',
-                'total' => $quotation->total,
-                'notes' => 'Converted from '.$quotation->quotation_number,
-                'confirmed_at' => now(),
-            ]);
+        $copy = $this->quotations->duplicate($quotation);
 
-            foreach ($quotation->items as $item) {
-                SalesOrderItem::create([
-                    'sales_order_id' => $order->id,
-                    'product_id' => $item->product_id,
-                    'quantity' => $item->quantity,
-                    'unit_price' => $item->unit_price,
-                ]);
-            }
+        return redirect()->route('quotations.edit', $copy)
+            ->with('success', 'Quotation duplicated as '.$copy->quotation_number.'.');
+    }
 
-            $quotation->update([
-                'status' => 'converted',
-                'converted_at' => now(),
-            ]);
+    public function print(Quotation $quotation)
+    {
+        abort_unless($this->canView(), 403);
+        $this->authorizeRecord($quotation->customer_id);
 
-            return $order;
-        });
+        $quotation->load(['customer', 'warehouse', 'salesPerson', 'createdBy', 'items.product']);
 
-        return redirect()->route('sales-orders.show', $order)->with('success', 'Quotation converted to sales order.');
+        return view('sales.quotations.print', compact('quotation'));
+    }
+
+    private function header(array $data): array
+    {
+        return [
+            'customer_id' => $data['customer_id'],
+            'warehouse_id' => $data['warehouse_id'],
+            'sales_person_id' => $data['sales_person_id'] ?? null,
+            'sales_partner_id' => $data['sales_partner_id'] ?? null,
+            'quotation_date' => $data['quotation_date'],
+            'valid_until' => $data['valid_until'],
+            'billing_address' => $data['billing_address'] ?? null,
+            'shipping_address' => $data['shipping_address'] ?? null,
+            'notes' => $data['notes'] ?? null,
+            'terms' => $data['terms'] ?? null,
+        ];
     }
 
     private function formData(): array
     {
         return [
-            'customers' => Customer::where('is_active', true)->orderBy('name')->get(),
-            'warehouses' => Warehouse::where('is_active', true)->orderBy('name')->get(),
-            'products' => Product::where('is_active', true)->orderBy('name')->get(),
-            'persons' => SalesPerson::where('is_active', true)->orderBy('name')->get(),
-            'partners' => SalesPartner::where('is_active', true)->orderBy('name')->get(),
+            'customers' => Customer::query()->where('is_active', true)->orderBy('name')->get(),
+            'warehouses' => Warehouse::query()->where('is_active', true)->orderBy('name')->get(),
+            'products' => Product::query()->where('is_active', true)->orderBy('name')->get(['id', 'sku', 'name', 'sell_price', 'description']),
+            'persons' => SalesPerson::query()->where('is_active', true)->orderBy('name')->get(),
+            'partners' => SalesPartner::query()->where('is_active', true)->orderBy('name')->get(),
         ];
-    }
-
-    private function validated(Request $request): array
-    {
-        return $request->validate([
-            'customer_id' => ['required', 'exists:customers,id'],
-            'warehouse_id' => ['required', 'exists:warehouses,id'],
-            'sales_person_id' => ['nullable', 'exists:sales_persons,id'],
-            'sales_partner_id' => ['nullable', 'exists:sales_partners,id'],
-            'status' => ['nullable', 'in:draft,sent'],
-            'valid_until' => ['nullable', 'date'],
-            'notes' => ['nullable', 'string'],
-            'items' => ['required', 'array', 'min:1'],
-            'items.*.product_id' => ['required', 'exists:products,id'],
-            'items.*.quantity' => ['required', 'integer', 'min:1'],
-            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
-        ]);
     }
 
     private function authorizeRecord(?int $customerId): void
@@ -184,5 +254,38 @@ class QuotationController extends Controller
         if (auth()->user()->isCustomer() && $linked?->id !== $customerId) {
             abort(403);
         }
+    }
+
+    private function canView(): bool
+    {
+        $user = auth()->user();
+
+        return $user->hasPermission('quotations.view')
+            || $user->hasPermission('quotations.manage')
+            || $user->hasPermission('sales_orders.view')
+            || $user->canOperateOrders()
+            || $user->isAdmin()
+            || $user->isCustomer();
+    }
+
+    private function canManage(): bool
+    {
+        $user = auth()->user();
+
+        return $user->hasPermission('quotations.create')
+            || $user->hasPermission('quotations.update')
+            || $user->hasPermission('quotations.manage')
+            || $user->hasPermission('quotations.convert')
+            || $user->hasPermission('sales_orders.manage')
+            || $user->canOperateOrders()
+            || $user->isAdmin();
+    }
+
+    private function canSend(): bool
+    {
+        $user = auth()->user();
+
+        return $user->hasPermission('quotations.send')
+            || $this->canManage();
     }
 }

@@ -138,6 +138,20 @@ class ProductController extends Controller
         return redirect()->route('products.index')->with('success', 'Product deleted.');
     }
 
+    public function deactivate(Product $product)
+    {
+        abort_unless(
+            auth()->user()->hasPermission('products.update')
+            || auth()->user()->hasPermission('products.manage')
+            || auth()->user()->canManageInventory(),
+            403
+        );
+
+        $this->products->deactivate($product);
+
+        return back()->with('success', 'Product deactivated. Stock and movement history were preserved.');
+    }
+
     public function importForm()
     {
         abort_unless($this->canManage(), 403);

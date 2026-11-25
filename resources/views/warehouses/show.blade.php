@@ -18,7 +18,15 @@
     <div class="flex flex-col gap-2 sm:flex-row">
         @if($canManage)
             <a href="{{ route('warehouses.edit', $warehouse) }}" class="btn-primary w-full justify-center sm:w-auto">Edit</a>
-            <x-confirm-delete :action="route('warehouses.destroy', $warehouse)" title="Delete warehouse?" :message="count($blockers) ? implode(' ', $blockers) : 'Delete this warehouse?'" class="w-full sm:w-auto" buttonClass="btn-danger w-full justify-center" />
+            @if($warehouse->is_active && count($blockers))
+                <form method="POST" action="{{ route('warehouses.deactivate', $warehouse) }}" class="w-full sm:w-auto">
+                    @csrf
+                    <button type="submit" class="btn-secondary w-full justify-center">Deactivate</button>
+                </form>
+            @endif
+            @if(count($blockers) === 0)
+                <x-confirm-delete :action="route('warehouses.destroy', $warehouse)" title="Delete warehouse?" message="Delete this warehouse permanently?" class="w-full sm:w-auto" buttonClass="btn-danger w-full justify-center" />
+            @endif
         @endif
         <a href="{{ route('warehouses.index') }}" class="btn-secondary w-full justify-center sm:w-auto">Back</a>
     </div>

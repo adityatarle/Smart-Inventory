@@ -5,8 +5,10 @@
 
 @section('content')
 <div class="mb-5 flex flex-wrap gap-3">
-    @if(auth()->user()->canOperateOrders() && $salesInvoice->status !== 'paid' && $salesInvoice->status !== 'cancelled')
-        <form method="POST" action="{{ route('sales-invoices.pay', $salesInvoice) }}">@csrf<button class="btn-primary">Mark paid</button></form>
+    @if($salesInvoice->status !== 'paid' && $salesInvoice->status !== 'cancelled' && (auth()->user()->hasPermission('customer_receipts.create') || auth()->user()->canOperateOrders()))
+        <form method="POST" action="{{ route('sales-invoices.pay', $salesInvoice) }}">@csrf<button class="btn-primary">Record receipt</button></form>
+    @endif
+    @if(auth()->user()->canOperateOrders() && $salesInvoice->status !== 'paid' && $salesInvoice->status !== 'cancelled' && (float) $salesInvoice->amount_paid <= 0)
         <form method="POST" action="{{ route('sales-invoices.cancel', $salesInvoice) }}">@csrf<button class="btn-danger">Cancel</button></form>
     @endif
     <a href="{{ route('sales-invoices.index') }}" class="btn-secondary">Back</a>
@@ -14,12 +16,12 @@
 
 <div class="grid gap-6 lg:grid-cols-3">
     <div class="card space-y-3 p-6">
-        <div class="flex justify-between text-sm"><span class="text-muted">Status</span><span class="badge bg-emerald-400/15 text-emerald-300">{{ $salesInvoice->status }}</span></div>
+        <div class="flex justify-between text-sm"><span class="text-muted">Status</span><span class="badge bg-emerald-400/15 text-emerald-300">{{ $salesInvoice->paymentStatusLabel() }}</span></div>
         <div class="flex justify-between text-sm"><span class="text-muted">Invoice date</span><span>{{ optional($salesInvoice->invoice_date)->toDateString() }}</span></div>
         <div class="flex justify-between text-sm"><span class="text-muted">Due date</span><span>{{ optional($salesInvoice->due_date)->toDateString() }}</span></div>
         <div class="flex justify-between text-sm"><span class="text-muted">Total</span><span class="font-semibold">${{ number_format($salesInvoice->total, 2) }}</span></div>
         <div class="flex justify-between text-sm"><span class="text-muted">Paid</span><span>${{ number_format($salesInvoice->amount_paid, 2) }}</span></div>
-        <div class="flex justify-between text-sm"><span class="text-muted">Balance</span><span>${{ number_format($salesInvoice->balanceDue(), 2) }}</span></div>
+        <div class="flex justify-between text-sm"><span class="text-muted">Outstanding</span><span>${{ number_format((float) $salesInvoice->outstandingAmount(), 2) }}</span></div>
         @if($salesInvoice->salesOrder)
             <a href="{{ route('sales-orders.show', $salesInvoice->salesOrder) }}" class="text-sm text-teal-300">Order: {{ $salesInvoice->salesOrder->order_number }}</a>
         @endif
