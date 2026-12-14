@@ -34,7 +34,7 @@ class GeneralLedgerService
         $linesQuery = DB::table('journal_entry_lines as jel')
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
             ->where('jel.account_id', $account->id)
-            ->where('je.status', JournalEntry::STATUS_POSTED)
+            ->whereIn('je.status', JournalEntry::ledgerStatuses())
             ->when($from, fn ($q) => $q->whereDate('je.entry_date', '>=', $from))
             ->when($to, fn ($q) => $q->whereDate('je.entry_date', '<=', $to))
             ->orderBy('je.entry_date')
@@ -49,12 +49,13 @@ class GeneralLedgerService
                 'je.entry_date',
                 'je.memo as entry_memo',
                 'je.id as journal_entry_id',
+                'je.status as journal_status',
             ]);
 
         $totals = DB::table('journal_entry_lines as jel')
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
             ->where('jel.account_id', $account->id)
-            ->where('je.status', JournalEntry::STATUS_POSTED)
+            ->whereIn('je.status', JournalEntry::ledgerStatuses())
             ->when($from, fn ($q) => $q->whereDate('je.entry_date', '>=', $from))
             ->when($to, fn ($q) => $q->whereDate('je.entry_date', '<=', $to))
             ->selectRaw('COALESCE(SUM(jel.debit), 0) as period_debit, COALESCE(SUM(jel.credit), 0) as period_credit')
@@ -64,7 +65,34 @@ class GeneralLedgerService
         $periodCredit = Money::format($totals->period_credit ?? 0);
         $closing = $this->applyNatureBalance($account->nature, $opening, $periodDebit, $periodCredit);
 
+        $page = max(1, (int) request()->integer('page', 1));
+        $running = $opening;
+        if ($page > 1) {
+            $prior = (clone $linesQuery)
+                ->limit(($page - 1) * $perPage)
+                ->get(['jel.debit', 'jel.credit']);
+            foreach ($prior as $priorLine) {
+                $running = $this->applyNatureBalance(
+                    $account->nature,
+                    $running,
+                    Money::format($priorLine->debit),
+                    Money::format($priorLine->credit)
+                );
+            }
+        }
+
         $paginator = $linesQuery->paginate($perPage)->withQueryString();
+        $paginator->getCollection()->transform(function ($line) use (&$running, $account) {
+            $running = $this->applyNatureBalance(
+                $account->nature,
+                $running,
+                Money::format($line->debit),
+                Money::format($line->credit)
+            );
+            $line->running_balance = $running;
+
+            return $line;
+        });
 
         return [
             'account' => $account,
@@ -76,6 +104,29 @@ class GeneralLedgerService
         ];
     }
 
+    /**
+     * Signed CoA balance as of an optional date (posted journals only).
+     */
+    public function accountBalance(int $accountId, ?string $asOf = null): string
+    {
+        $account = ChartOfAccount::query()->findOrFail($accountId);
+
+        $row = DB::table('journal_entry_lines as jel')
+            ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
+            ->where('jel.account_id', $accountId)
+            ->whereIn('je.status', JournalEntry::ledgerStatuses())
+            ->when($asOf, fn ($q) => $q->whereDate('je.entry_date', '<=', $asOf))
+            ->selectRaw('COALESCE(SUM(jel.debit), 0) as debit_total, COALESCE(SUM(jel.credit), 0) as credit_total')
+            ->first();
+
+        return $this->applyNatureBalance(
+            $account->nature,
+            Money::format(0),
+            Money::format($row->debit_total ?? 0),
+            Money::format($row->credit_total ?? 0)
+        );
+    }
+
     public function openingBalance(ChartOfAccount $account, ?string $from): string
     {
         if (! $from) {
@@ -85,7 +136,7 @@ class GeneralLedgerService
         $row = DB::table('journal_entry_lines as jel')
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
             ->where('jel.account_id', $account->id)
-            ->where('je.status', JournalEntry::STATUS_POSTED)
+            ->whereIn('je.status', JournalEntry::ledgerStatuses())
             ->whereDate('je.entry_date', '<', $from)
             ->selectRaw('COALESCE(SUM(jel.debit), 0) as debit_total, COALESCE(SUM(jel.credit), 0) as credit_total')
             ->first();
@@ -112,7 +163,7 @@ class GeneralLedgerService
     }
 
     /**
-     * Trial-balance style summary across postable accounts (posted journals only).
+     * Trial-balance style summary across postable accounts (posted + reversed originals; drafts excluded).
      *
      * @return Collection<int, object>
      */
@@ -122,7 +173,7 @@ class GeneralLedgerService
             ->leftJoin('journal_entry_lines as jel', 'jel.account_id', '=', 'coa.id')
             ->leftJoin('journal_entries as je', function ($join) use ($from, $to) {
                 $join->on('je.id', '=', 'jel.journal_entry_id')
-                    ->where('je.status', '=', JournalEntry::STATUS_POSTED);
+                    ->whereIn('je.status', JournalEntry::ledgerStatuses());
                 if ($from) {
                     $join->whereDate('je.entry_date', '>=', $from);
                 }

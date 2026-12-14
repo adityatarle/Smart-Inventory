@@ -85,6 +85,7 @@ class AccountingFoundationSeeder extends Seeder
             // Other income
             ['code' => '4500', 'name' => 'Other Income', 'group' => 'OI', 'is_group' => true, 'is_postable' => false],
             ['code' => '4510', 'name' => 'Miscellaneous Income', 'group' => 'OI', 'parent' => '4500'],
+            ['code' => '4520', 'name' => 'Interest Income', 'group' => 'OI', 'parent' => '4500'],
 
             // COGS
             ['code' => '5000', 'name' => 'Cost of Goods Sold', 'group' => 'COGS', 'is_group' => true, 'is_postable' => false],
@@ -148,6 +149,8 @@ class AccountingFoundationSeeder extends Seeder
             SystemAccountMapping::KEY_SALES_RETURNS => '4200',
             SystemAccountMapping::KEY_COGS => '5100',
             SystemAccountMapping::KEY_PURCHASE_EXPENSE => '5200',
+            SystemAccountMapping::KEY_BANK_CHARGES => '7100',
+            SystemAccountMapping::KEY_INTEREST_INCOME => '4520',
         ];
 
         foreach ($map as $key => $code) {

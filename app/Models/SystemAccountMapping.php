@@ -37,6 +37,10 @@ class SystemAccountMapping extends Model
 
     public const KEY_OPENING_BALANCE_EQUITY = 'opening_balance_equity';
 
+    public const KEY_BANK_CHARGES = 'bank_charges';
+
+    public const KEY_INTEREST_INCOME = 'interest_income';
+
     public const DEFINITIONS = [
         self::KEY_ACCOUNTS_RECEIVABLE => ['label' => 'Accounts Receivable', 'description' => 'Customer outstanding balances'],
         self::KEY_ACCOUNTS_PAYABLE => ['label' => 'Accounts Payable', 'description' => 'Supplier outstanding balances'],
@@ -53,6 +57,8 @@ class SystemAccountMapping extends Model
         self::KEY_SUPPLIER_ADVANCES => ['label' => 'Supplier Advances', 'description' => 'Supplier advances / prepayments'],
         self::KEY_RETAINED_EARNINGS => ['label' => 'Retained Earnings', 'description' => 'Retained earnings / reserves'],
         self::KEY_OPENING_BALANCE_EQUITY => ['label' => 'Opening Balance Equity', 'description' => 'Opening balance equity'],
+        self::KEY_BANK_CHARGES => ['label' => 'Bank Charges', 'description' => 'Bank fees and charges expense'],
+        self::KEY_INTEREST_INCOME => ['label' => 'Interest Income', 'description' => 'Bank interest income'],
     ];
 
     protected $fillable = [

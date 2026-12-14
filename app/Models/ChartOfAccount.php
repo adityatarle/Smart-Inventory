@@ -9,6 +9,16 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ChartOfAccount extends Model
 {
+    public const NATURE_ASSET = 'asset';
+
+    public const NATURE_LIABILITY = 'liability';
+
+    public const NATURE_EQUITY = 'equity';
+
+    public const NATURE_INCOME = 'income';
+
+    public const NATURE_EXPENSE = 'expense';
+
     protected $table = 'chart_of_accounts';
 
     protected $fillable = [

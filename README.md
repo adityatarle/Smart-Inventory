@@ -4,7 +4,7 @@ Laravel 12 ERP for inventory, purchasing, sales fulfilment, and financial manage
 
 ## Current status
 
-Through **Phase 6.6** (Credit Notes & Debit Notes). Phase 6.7 is not started.
+Through **Phase 6.8** (Financial Reporting & Accounting Dashboard).
 
 | Area | Coverage |
 |------|----------|
@@ -15,6 +15,8 @@ Through **Phase 6.6** (Credit Notes & Debit Notes). Phase 6.7 is not started.
 | Phase 6.4 | Customer receipts, AR outstanding/ageing/statements |
 | Phase 6.5 | Supplier bills & payments, AP outstanding/ageing/statements |
 | Phase 6.6 | Sales credit notes, purchase debit notes, AR/AP adjustments (no auto refunds/payments) |
+| Phase 6.7 | Bank statement CSV import, auto/manual matching, charge/interest adjustments, reconciliation completion |
+| Phase 6.8 | Trial Balance, P&L, Balance Sheet, Cash/Bank books, financial dashboard, period comparison, reconciliation centre, CSV/print exports |
 
 ## Requirements
 
@@ -45,37 +47,34 @@ Accounting seed (`AccountingFoundationSeeder`) creates the chart of accounts and
 php vendor/bin/phpunit
 
 # Phase-focused
-php vendor/bin/phpunit --filter Phase66CreditDebitNotesTest
+php vendor/bin/phpunit --filter Phase68FinancialReportingTest
 
-# MariaDB staging concurrency (Phase 6.6)
-php scripts/verify_phase66_concurrency.php
+# MariaDB staging (Phase 6.8 reporting)
+php scripts/verify_phase68_reporting.php
 ```
 
-Recent suite baseline: **261** tests, **832** assertions (a few SQLite concurrency skips are expected).
+## Phase 6.8 notes
 
-## Phase 6.6 notes
+- Reports use **posted journals only**; drafts never contribute; reversals are opposite posted entries.
+- No second GL / AR / AP / bank ledger — services wrap existing foundations.
+- Trial Balance imbalance and Balance Sheet equation failures are **displayed**, never silently forced.
+- Current-period P&L is computed on the Balance Sheet (no automatic year-end close).
+- Inventory valuation vs inventory GL is explicitly **not claimed** as reconciled.
+- Print = print-friendly HTML (browser Print / Save PDF); CSV streams from the same calculations.
+- Design/audit: `docs/phase68-financial-reporting-audit.md`
 
-- Credit notes: Dr Sales Returns (+ Tax Payable) · Cr AR once; applications update `sales_invoices.amount_credited`.
-- Debit notes: Dr AP · Cr Inventory/Expense (+ Tax Receivable); applications update `supplier_bills.amount_debited`.
-- No automatic cash refunds, supplier payments, or bank movements from notes.
-- Posted notes are immutable; corrections require reverse + replacement via `JournalService`.
-- Supplier returns module is **not** present — debit notes only store an optional free-text return reference.
-- Design/audit: `docs/phase66-credit-debit-notes-audit.md`
+## Permissions (Phase 6.8)
 
-## Permissions (Phase 6.6)
+- `financial_reports.view|export`
+- `trial_balance.view`, `profit_loss.view`, `balance_sheet.view`
+- `cash_book.view`, `bank_book.view`
+- `financial_dashboard.view`, `financial_reconciliation.view`
 
-- `sales_credit_notes.view|create|update|post|reverse`
-- `purchase_debit_notes.view|create|update|post|reverse`
+Storekeepers do **not** receive financial reporting permissions.
 
-Storekeepers do not receive financial posting permissions.
+## Rollback (Phase 6.8)
 
-## Rollback (Phase 6.6)
-
-1. Reverse posted credit/debit notes.
-2. `php artisan migrate:rollback --step=1` (migration `2026_11_24_180000_phase66_credit_debit_notes`).
-3. Re-seed roles/permissions if needed.
-
-Do not truncate operational data.
+Reporting-only: remove Phase 6.8 routes/views/services and re-seed permissions. No operational data migration was added for 6.8.
 
 ## License
 

@@ -6,6 +6,9 @@ use App\Http\Controllers\Accounting\AccountingPeriodController;
 use App\Http\Controllers\Accounting\AccountingSettingsController;
 use App\Http\Controllers\Accounting\BankAccountController;
 use App\Http\Controllers\Accounting\BankDashboardController;
+use App\Http\Controllers\Accounting\BankReconciliationController;
+use App\Http\Controllers\Accounting\BankReconciliationDashboardController;
+use App\Http\Controllers\Accounting\BankStatementController;
 use App\Http\Controllers\Accounting\BankTransactionController;
 use App\Http\Controllers\Accounting\BankTransferController;
 use App\Http\Controllers\Accounting\ChartOfAccountController;
@@ -20,9 +23,16 @@ use App\Http\Controllers\Accounting\SalesCreditNoteController;
 use App\Http\Controllers\Accounting\SupplierBillController;
 use App\Http\Controllers\Accounting\SupplierPaymentController;
 use App\Http\Controllers\Accounting\SupplierStatementController as SupplierApStatementController;
+use App\Http\Controllers\Accounting\BalanceSheetController;
+use App\Http\Controllers\Accounting\CashBookController;
+use App\Http\Controllers\Accounting\FinancialDashboardController as AccountingFinancialDashboardController;
+use App\Http\Controllers\Accounting\FinancialReconciliationController;
+use App\Http\Controllers\Accounting\FinancialReportsHubController;
 use App\Http\Controllers\Accounting\FiscalYearController;
 use App\Http\Controllers\Accounting\GeneralLedgerController;
 use App\Http\Controllers\Accounting\JournalEntryController;
+use App\Http\Controllers\Accounting\ProfitLossController;
+use App\Http\Controllers\Accounting\TrialBalanceController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\DashboardController;
@@ -192,6 +202,27 @@ Route::middleware('auth')->group(function () {
     Route::get('/accounting/settings', [AccountingSettingsController::class, 'edit'])->name('accounting.settings.edit');
     Route::put('/accounting/settings', [AccountingSettingsController::class, 'update'])->name('accounting.settings.update');
 
+    // Phase 6.8 — Financial reporting
+    Route::get('/accounting/reports', [FinancialReportsHubController::class, 'index'])->name('accounting.reports.index');
+    Route::get('/accounting/reports/dashboard', [AccountingFinancialDashboardController::class, 'index'])->name('accounting.reports.dashboard');
+    Route::get('/accounting/reports/trial-balance', [TrialBalanceController::class, 'index'])->name('accounting.reports.trial-balance');
+    Route::get('/accounting/reports/trial-balance/export', [TrialBalanceController::class, 'export'])->name('accounting.reports.trial-balance.export');
+    Route::get('/accounting/reports/trial-balance/print', [TrialBalanceController::class, 'print'])->name('accounting.reports.trial-balance.print');
+    Route::get('/accounting/reports/profit-loss', [ProfitLossController::class, 'index'])->name('accounting.reports.profit-loss');
+    Route::get('/accounting/reports/profit-loss/export', [ProfitLossController::class, 'export'])->name('accounting.reports.profit-loss.export');
+    Route::get('/accounting/reports/profit-loss/print', [ProfitLossController::class, 'print'])->name('accounting.reports.profit-loss.print');
+    Route::get('/accounting/reports/period-comparison', [ProfitLossController::class, 'comparison'])->name('accounting.reports.period-comparison');
+    Route::get('/accounting/reports/balance-sheet', [BalanceSheetController::class, 'index'])->name('accounting.reports.balance-sheet');
+    Route::get('/accounting/reports/balance-sheet/export', [BalanceSheetController::class, 'export'])->name('accounting.reports.balance-sheet.export');
+    Route::get('/accounting/reports/balance-sheet/print', [BalanceSheetController::class, 'print'])->name('accounting.reports.balance-sheet.print');
+    Route::get('/accounting/reports/cash-book', [CashBookController::class, 'cash'])->name('accounting.reports.cash-book');
+    Route::get('/accounting/reports/cash-book/export', [CashBookController::class, 'exportCash'])->name('accounting.reports.cash-book.export');
+    Route::get('/accounting/reports/cash-book/print', [CashBookController::class, 'printCash'])->name('accounting.reports.cash-book.print');
+    Route::get('/accounting/reports/bank-book', [CashBookController::class, 'bank'])->name('accounting.reports.bank-book');
+    Route::get('/accounting/reports/bank-book/export', [CashBookController::class, 'exportBank'])->name('accounting.reports.bank-book.export');
+    Route::get('/accounting/reports/bank-book/print', [CashBookController::class, 'printBank'])->name('accounting.reports.bank-book.print');
+    Route::get('/accounting/reports/reconciliation', [FinancialReconciliationController::class, 'index'])->name('accounting.reports.reconciliation');
+
     // Phase 6.3 — Bank & cash
     Route::get('/accounting/banking', [BankDashboardController::class, 'index'])->name('accounting.banking.dashboard');
     Route::get('/accounting/banking/accounts', [BankAccountController::class, 'index'])->name('accounting.banking.accounts.index');
@@ -216,6 +247,26 @@ Route::middleware('auth')->group(function () {
     Route::get('/accounting/banking/transfers/{transferGroupId}', [BankTransferController::class, 'show'])->name('accounting.banking.transfers.show');
     Route::post('/accounting/banking/transfers/{transferGroupId}/post', [BankTransferController::class, 'post'])->name('accounting.banking.transfers.post');
     Route::post('/accounting/banking/transfers/{transferGroupId}/reverse', [BankTransferController::class, 'reverse'])->name('accounting.banking.transfers.reverse');
+
+    // Phase 6.7 — Bank reconciliation
+    Route::get('/accounting/banking/reconciliation', [BankReconciliationDashboardController::class, 'index'])->name('accounting.banking.reconciliation.dashboard');
+    Route::get('/accounting/banking/statements', [BankStatementController::class, 'index'])->name('accounting.banking.statements.index');
+    Route::get('/accounting/banking/statements/import', [BankStatementController::class, 'create'])->name('accounting.banking.statements.create');
+    Route::post('/accounting/banking/statements/preview', [BankStatementController::class, 'preview'])->name('accounting.banking.statements.preview');
+    Route::post('/accounting/banking/statements', [BankStatementController::class, 'store'])->name('accounting.banking.statements.store');
+    Route::get('/accounting/banking/statements/{bankStatement}', [BankStatementController::class, 'show'])->name('accounting.banking.statements.show');
+    Route::post('/accounting/banking/statements/{bankStatement}/reconcile', [BankStatementController::class, 'startReconciliation'])->name('accounting.banking.statements.reconcile');
+    Route::post('/accounting/banking/statements/{bankStatement}/cancel', [BankStatementController::class, 'cancel'])->name('accounting.banking.statements.cancel');
+    Route::get('/accounting/banking/reconciliation/register', [BankReconciliationController::class, 'index'])->name('accounting.banking.reconciliation.index');
+    Route::get('/accounting/banking/reconciliation/{bankReconciliation}', [BankReconciliationController::class, 'show'])->name('accounting.banking.reconciliation.show');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/auto-match', [BankReconciliationController::class, 'autoMatch'])->name('accounting.banking.reconciliation.auto-match');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/match', [BankReconciliationController::class, 'match'])->name('accounting.banking.reconciliation.match');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/lines/{bankStatementLine}/unmatch', [BankReconciliationController::class, 'unmatch'])->name('accounting.banking.reconciliation.unmatch');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/lines/{bankStatementLine}/exclude', [BankReconciliationController::class, 'exclude'])->name('accounting.banking.reconciliation.exclude');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/lines/{bankStatementLine}/include', [BankReconciliationController::class, 'include'])->name('accounting.banking.reconciliation.include');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/lines/{bankStatementLine}/adjust', [BankReconciliationController::class, 'adjust'])->name('accounting.banking.reconciliation.adjust');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/complete', [BankReconciliationController::class, 'complete'])->name('accounting.banking.reconciliation.complete');
+    Route::post('/accounting/banking/reconciliation/{bankReconciliation}/reverse', [BankReconciliationController::class, 'reverse'])->name('accounting.banking.reconciliation.reverse');
 
     // Phase 6.4 — Accounts receivable
     Route::get('/accounting/receivables', [ReceivablesDashboardController::class, 'index'])->name('accounting.receivables.dashboard');

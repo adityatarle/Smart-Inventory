@@ -16,6 +16,18 @@ class JournalEntry extends Model
 
     public const STATUS_REVERSED = 'reversed';
 
+    /**
+     * Statuses that contribute to financial reports / GL.
+     * Reversed originals remain in history; their posted reversal entries net them out.
+     * Drafts are never included.
+     *
+     * @return list<string>
+     */
+    public static function ledgerStatuses(): array
+    {
+        return [self::STATUS_POSTED, self::STATUS_REVERSED];
+    }
+
     protected $fillable = [
         'entry_number',
         'entry_date',

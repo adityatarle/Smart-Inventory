@@ -41,6 +41,7 @@
                         <th>Memo</th>
                         <th class="text-right">Debit</th>
                         <th class="text-right">Credit</th>
+                        <th class="text-right">Running</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -51,9 +52,10 @@
                             <td>{{ $line->line_memo ?: $line->entry_memo ?: '—' }}</td>
                             <td class="text-right font-mono">{{ (float) $line->debit > 0 ? number_format((float) $line->debit, 2) : '' }}</td>
                             <td class="text-right font-mono">{{ (float) $line->credit > 0 ? number_format((float) $line->credit, 2) : '' }}</td>
+                            <td class="text-right font-mono">{{ number_format((float) ($line->running_balance ?? 0), 2) }}</td>
                         </tr>
                     @empty
-                        <tr><td colspan="5" class="text-ss-muted">No posted lines in range.</td></tr>
+                        <tr><td colspan="6" class="text-ss-muted">No posted lines in range.</td></tr>
                     @endforelse
                 </tbody>
             </table>

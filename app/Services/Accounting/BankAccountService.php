@@ -155,12 +155,30 @@ class BankAccountService
      */
     public function calculateBalance(BankAccount $account): string
     {
+        return $this->calculateBalanceAsOf($account, null);
+    }
+
+    /**
+     * Book balance as of a date (inclusive). Null date = current balance.
+     */
+    public function calculateBalanceAsOf(BankAccount $account, ?string $asOfDate, bool $inclusive = true): string
+    {
         // Posted originals only. Reversed docs are excluded by status; reversal legs
         // (reverses_id set) are excluded so the original drop-out is not double-applied.
-        $posted = BankTransaction::query()
+        $query = BankTransaction::query()
             ->where('bank_account_id', $account->id)
             ->where('status', BankTransaction::STATUS_POSTED)
-            ->whereNull('reverses_id')
+            ->whereNull('reverses_id');
+
+        if ($asOfDate !== null) {
+            if ($inclusive) {
+                $query->whereDate('transaction_date', '<=', $asOfDate);
+            } else {
+                $query->whereDate('transaction_date', '<', $asOfDate);
+            }
+        }
+
+        $posted = $query
             ->selectRaw("COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE 0 END), 0) as inflow, COALESCE(SUM(CASE WHEN direction = 'out' THEN amount ELSE 0 END), 0) as outflow")
             ->first();
 
